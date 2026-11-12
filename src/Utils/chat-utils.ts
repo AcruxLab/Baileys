@@ -31,8 +31,11 @@ type FetchAppStateSyncKey = (keyId: string) => Promise<proto.Message.IAppStateSy
 
 export type ChatMutationMap = { [index: string]: ChatMutation }
 
-const mutationKeys = (keydata: Uint8Array) => {
-	const keys = expandAppStateKeys(keydata)
+const mutationKeys = (keydata: Uint8Array | string) => {
+	// A store that serializes the key with protobuf's toJSON (and reads it back with `create`
+	// instead of `fromObject`) returns keyData as a base64 string. Expanding the string's
+	// bytes derives wrong keys and every app-state record fails to decrypt, so normalize here.
+	const keys = expandAppStateKeys(typeof keydata === 'string' ? Buffer.from(keydata, 'base64') : keydata)
 	return {
 		indexKey: keys.indexKey,
 		valueEncryptionKey: keys.valueEncryptionKey,
@@ -275,7 +278,13 @@ export const decodeSyncdMutations = async (
 			continue
 		}
 
-		const syncAction = proto.SyncActionData.decode(result)
+		let syncAction: proto.SyncActionData
+		try {
+			syncAction = proto.SyncActionData.decode(result)
+		} catch {
+			// undecodable record (unknown proto shape or bad key) — skip it instead of aborting the collection
+			continue
+		}
 
 		if (validateMacs) {
 			const hmac = hmacSign(syncAction.index!, key.indexKey)
