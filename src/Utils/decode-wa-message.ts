@@ -16,6 +16,7 @@ import {
 	isPnUser
 	//	transferDevice
 } from '../WABinary'
+import { decodeMessageWithAudioSticker } from './audio-sticker'
 import { unpadRandomMax16 } from './generics'
 import type { ILogger } from './logger'
 
@@ -336,7 +337,7 @@ export const decryptMessageNode = (
 								throw new Error(`Unknown e2e type: ${e2eType}`)
 						}
 
-						let msg: proto.IMessage = proto.Message.decode(
+						let msg: proto.IMessage = decodeMessageWithAudioSticker(
 							e2eType !== 'plaintext' ? unpadRandomMax16(msgBuffer) : msgBuffer
 						)
 						msg = msg.deviceSentMessage?.message || msg
