@@ -1,6 +1,5 @@
 .DS_Store
 .env
-.yarn/
 *.tgz
 */.DS_Store
 auth_info*.json
@@ -9,7 +8,8 @@ baileys_store*.json
 browser-messages.json
 browser-token.json
 decoded-ws.json
-docs
+# typedoc output for any package
+packages/*/docs/api/
 lib
 messages*.json
 node_modules
@@ -18,6 +18,8 @@ Proxy
 test.ts
 TestData
 wa-logs*
+wa-bench-logs*
+test.db
 coverage
 
 __pycache__/
