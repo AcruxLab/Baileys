@@ -541,7 +541,21 @@ export const generateWAMessageContent = async (
 			message.react.senderTimestampMs = Date.now()
 		}
 
-		m.reactionMessage = WAProto.Message.ReactionMessage.create(message.react)
+		const react =
+			options.jid && isJidStatusBroadcast(options.jid) && message.react.key
+				? {
+						...message.react,
+						key: {
+							...message.react.key,
+							remoteJid: message.react.key.remoteJid || options.jid,
+							...(message.react.key.participant
+								? { participant: jidNormalizedUser(message.react.key.participant) }
+								: {})
+						}
+					}
+				: message.react
+
+		m.reactionMessage = WAProto.Message.ReactionMessage.create(react)
 	} else if (hasNonNullishProperty(message, 'delete')) {
 		m.protocolMessage = {
 			key: message.delete,
@@ -821,17 +835,35 @@ export const generateWAMessageFromContent = (
 	}
 
 	const innerMessage = normalizeMessageContent(message)!
-	const key = getContentType(innerMessage)! as Exclude<keyof proto.IMessage, 'conversation'>
 	const timestamp = unixTimestampSeconds(options.timestamp)
 	const { quoted, userJid } = options
 
+	const isNewsletter = isJidNewsletter(jid)
 	// `quoted` llega desde el API como el `ws_obj` guardado, que puede venir sin `key` ni
 	// `message`. Sin `key` no hay cita que armar; sin `message` la cita igual sale, porque
 	// WhatsApp la resuelve por el `stanzaId` del contextInfo.
-	if (quoted && quoted.key && !isJidNewsletter(jid)) {
-		const participant = quoted.key.fromMe
-			? userJid // TODO: Add support for LIDs
-			: quoted.participant || quoted.key.participant || quoted.key.remoteJid
+	const quotedChat = quoted?.key?.remoteJid
+	// WA Web only lets a channel post quote the same channel, so a quote from another chat is left out
+	const canQuote = !isNewsletter || !quotedChat || jidNormalizedUser(quotedChat) === jidNormalizedUser(jid)
+
+	// plain text has nowhere to carry the quote, so send it as extended text like sendMessage does
+	if (quoted?.key && canQuote && typeof innerMessage.conversation === 'string') {
+		innerMessage.extendedTextMessage = { text: innerMessage.conversation }
+		delete innerMessage.conversation
+	}
+
+	const key = getContentType(innerMessage)! as Exclude<keyof proto.IMessage, 'conversation'>
+
+	if (quoted?.key && canQuote) {
+		// WAWebMsgModelUtils.getQuotedParticipantForContextInfo sets participant to the channel JID for channel posts,
+		// and WAWebNewsletterSendMsgActionUtils.validateMsgDataForMsgSend rejects any other participant.
+		const participant = isNewsletter
+			? jid
+			: isJidNewsletter(quotedChat ?? undefined)
+				? quotedChat
+				: quoted.key.fromMe
+					? userJid // TODO: Add support for LIDs
+					: quoted.participant || quoted.key.participant || quoted.key.remoteJid
 
 		let quotedMsg = normalizeMessageContent(quoted.message)!
 		if (quotedMsg) {
@@ -839,15 +871,18 @@ export const generateWAMessageFromContent = (
 			// strip any redundant properties
 			quotedMsg = proto.Message.create({ [msgType]: quotedMsg[msgType] })
 
+			// copy the quoted payload so stripping its context leaves the caller's message as it was
 			const quotedContent = quotedMsg[msgType]
 			if (typeof quotedContent === 'object' && quotedContent && 'contextInfo' in quotedContent) {
-				delete quotedContent.contextInfo
+				const copy = { ...quotedContent }
+				delete copy.contextInfo
+				quotedMsg = proto.Message.create({ [msgType]: copy })
 			}
-		}
 
-		// WA Web quotes a sound sticker without its sound (WAWebStickersGenerateStickerMessageProto)
-		if (quotedMsg.stickerMessage?.audioMessage) {
-			quotedMsg.stickerMessage = { ...quotedMsg.stickerMessage, audioMessage: undefined }
+			// WA Web quotes a sound sticker without its sound (WAWebStickersGenerateStickerMessageProto)
+			if (quotedMsg.stickerMessage?.audioMessage) {
+				quotedMsg.stickerMessage = { ...quotedMsg.stickerMessage, audioMessage: undefined }
+			}
 		}
 
 		const contextInfo: proto.IContextInfo =
@@ -859,7 +894,6 @@ export const generateWAMessageFromContent = (
 		// WAWebMsgModel.msgContextInfo only sets remoteJid when the quote comes from another chat
 		// (a group or status quoted in a private reply). A device suffix or the LID/PN alias of
 		// the same 1:1 chat is not another chat, and mobile clients drop the quote when it is set.
-		const quotedChat = quoted.key.remoteJid
 		const isSameChat = [quotedChat, quoted.key.remoteJidAlt].some(
 			chat => !!chat && jidNormalizedUser(chat) === jidNormalizedUser(jid)
 		)
